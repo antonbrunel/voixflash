@@ -102,7 +102,7 @@ except Exception:
 #  Chemins & constantes
 # --------------------------------------------------------------------------- #
 APP_NAME = "VoixFlash"
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 LAUNCHD_LABEL = "com.voixflash.agent"   # étiquette du LaunchAgent (cf. install.command)
 APP_HOME = os.path.expanduser(f"~/Library/Application Support/{APP_NAME}")
 CONFIG_PATH = os.path.join(APP_HOME, "config.json")
@@ -376,6 +376,14 @@ def fmt_duration(seconds):
         return f"{seconds // 60} min"
     h, m = divmod(seconds // 60, 60)
     return f"{h} h {m:02d}"
+
+
+def per_audio_minute(elapsed, audio_seconds):
+    """Rythme mesuré du moteur, pour le journal : « (14 s par minute d'audio) ».
+    Vide sous une seconde d'audio, où le rapport ne veut rien dire."""
+    if not audio_seconds or audio_seconds < 1:
+        return ""
+    return f" ({elapsed / audio_seconds * 60:.0f} s par minute d'audio)"
 
 
 def parse_hotkey(s):
@@ -2742,10 +2750,13 @@ class VoixFlashApp(rumps.App):
             # cpu_threads bridé (CPU_THREADS = cœurs - 2) : la transcription ne monopolise
             # plus tous les cœurs, donc la machine reste utilisable pendant un long traitement
             # (réunions ET imports de fichiers en profitent).
+            # Chronométrage du chargement : c'est le coût fixe de chaque démarrage.
+            t_load = time.monotonic()
             try:
                 model = WhisperModel(name, device="cpu", compute_type="int8",
                                      cpu_threads=CPU_THREADS, local_files_only=True)
-                log(f"Modèle chargé depuis le cache : {name}")
+                log(f"Modèle chargé depuis le cache : {name} "
+                    f"en {time.monotonic() - t_load:.1f} s")
             except Exception as cache_miss:
                 # Modèle pas encore téléchargé (tout premier usage de cette qualité) :
                 # on autorise alors le téléchargement réseau, une seule fois.
@@ -2761,7 +2772,8 @@ class VoixFlashApp(rumps.App):
                         "hors-ligne (menu « Qualité / vitesse »)")
                 model = WhisperModel(name, device="cpu", compute_type="int8",
                                      cpu_threads=CPU_THREADS)
-                log(f"Modèle téléchargé puis chargé : {name}")
+                log(f"Modèle téléchargé puis chargé : {name} "
+                    f"en {time.monotonic() - t_load:.1f} s")
             # On ne « commit » le modèle QUE s'il est toujours celui demandé : si
             # l'utilisateur a recliqué sur une autre qualité entre-temps, ce chargement
             # est obsolète → on l'abandonne (pas d'écrasement, pas d'alerte « prêt »).
@@ -3533,8 +3545,10 @@ class VoixFlashApp(rumps.App):
                 seglist, cancelled = self._collect_meeting_segments(segments, total)
             else:
                 seglist = list(segments)
-            log(f"Transcription terminée ({mode}) : {len(seglist)} passages en "
-                f"{time.monotonic() - t0:.1f} s{' (annulée)' if cancelled else ''}.")
+            elapsed = time.monotonic() - t0
+            log(f"Transcription terminée ({mode}) : {len(seglist)} passages, "
+                f"{total:.1f} s d'audio en {elapsed:.1f} s{per_audio_minute(elapsed, total)}"
+                f"{' (annulée)' if cancelled else ''}.")
 
             # Séparation des locuteurs (réunions uniquement, si activée et prête). On tient
             # tout l'audio en mémoire ici, donc les identités de locuteurs sont cohérentes
@@ -4478,6 +4492,8 @@ class VoixFlashApp(rumps.App):
                 self._ui_queue.put(("error", "Moteur de transcription indisponible."))
                 return
 
+            t0 = time.monotonic()
+            audio_done = 0.0                # secondes d'audio réellement transcrites
             for audio, start_sec in iter_audio_chunks(path, cancel_check=lambda: self._import_cancel):
                 if self._import_cancel:
                     cancelled = True
@@ -4494,6 +4510,7 @@ class VoixFlashApp(rumps.App):
                     initial_prompt=STYLE_PROMPTS.get(forced_lang),
                 )
                 seglist = list(segments)
+                audio_done += len(audio) / 16000
                 if forced_lang is None and getattr(info, "language", None):
                     forced_lang = info.language
 
@@ -4544,6 +4561,12 @@ class VoixFlashApp(rumps.App):
                 time.sleep(IMPORT_CHUNK_PAUSE)
 
             text = sep.join(pieces).strip()
+            elapsed = time.monotonic() - t0
+            log(f"Import terminé : {fmt_duration(audio_done)} d'audio en "
+                f"{fmt_duration(elapsed)}{per_audio_minute(elapsed, audio_done)}, "
+                f"modèle {self.model_name_loaded}"
+                f"{', séparation des locuteurs' if registry is not None else ''}"
+                f"{' (annulé)' if cancelled else ''}.")
 
             if not text:
                 if cancelled:

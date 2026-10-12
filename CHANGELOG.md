@@ -1,5 +1,12 @@
 # Journal des versions — VoixFlash
 
+## 1.6.2 : le temps de transcription est mesuré
+
+- **Chaque transcription note sa durée dans le journal.** Chargement du modèle, durée de
+  l'audio, temps de calcul et rythme du moteur (« 14 s par minute d'audio ») pour une
+  dictée, une réunion ou un import de fichier. Les estimations de durée pourront ainsi
+  s'appuyer sur ce que le Mac a réellement mis, plus sur un chiffre fixé à l'avance.
+
 ## 1.6.1 : plus de transcription coupée par la veille du Mac
 
 - **Le Mac ne s'endort plus pendant le travail.** Tant qu'une réunion s'enregistre ou
