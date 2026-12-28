@@ -9,6 +9,11 @@ APP_DIR="$HOME/Library/Application Support/VoixFlash"
 VENV="$APP_DIR/venv"
 PY="$VENV/bin/python"
 LOG="$APP_DIR/voixflash.log"
+STARTED="$APP_DIR/demarre"             # écrit par l'app une fois en marche (config.py)
+NEW="$APP_DIR/voixflash.nouveau"       # copie en attente
+OLD="$APP_DIR/voixflash.ancien"        # version remplacée, gardée jusqu'à la preuve
+OLD_PLIST="$APP_DIR/agent.ancien"
+START_WAIT="${VOIXFLASH_START_WAIT:-60}"
 LABEL="com.voixflash.agent"            # aussi dans voixflash/app.py
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 SERVICE="gui/$(id -u)/$LABEL"
@@ -16,17 +21,52 @@ UV_VERSION="0.14.0"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 EXPLAINED=0
+SWAPPED=0                              # 1 : la nouvelle version a pris la place de l'ancienne
+CAUSE="Le plus souvent, la connexion internet a été coupée pendant un téléchargement. Vérifie-la,"
 stop() {                               # échec dont la cause est connue
   EXPLAINED=1
   printf '\nINSTALLATION INTERROMPUE\n%s\n\n' "$1"
   exit 1
 }
+stop_service() {
+  launchctl bootout "$SERVICE" 2>/dev/null || true
+  for _ in $(seq 20); do
+    launchctl print "$SERVICE" >/dev/null 2>&1 || return 0     # l'arrêt est asynchrone
+    sleep 0.5
+  done
+}
+start_service() {                      # launchd refuse parfois juste après un arrêt
+  launchctl enable "$SERVICE" || true
+  for _ in 1 2 3 4 5; do
+    if launchctl bootstrap "gui/$(id -u)" "$PLIST"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+rollback() {                           # remet la version d'avant, s'il y en avait une
+  SWAPPED=0
+  stop_service
+  if [ -d "$OLD" ]; then               # absente : la 1.6 (voixflash.py), ou rien n'a bougé
+    rm -rf "$APP_DIR/voixflash"
+    mv "$OLD" "$APP_DIR/voixflash"
+  fi
+  if [ ! -f "$OLD_PLIST" ]; then
+    rm -rf "$APP_DIR/voixflash" "$PLIST"
+    echo "Rien n'a été laissé en place. Journal : $LOG"
+  elif mv "$OLD_PLIST" "$PLIST" && start_service; then
+    echo "Ta version précédente a été remise en service."
+  else
+    echo "Ta version précédente est remise en place, mais ne redémarre pas toute seule : ferme"
+    echo "ta session et rouvre-la."
+  fi
+}
 on_exit() {
   if [ "$1" -ne 0 ] && [ "$EXPLAINED" -eq 0 ]; then
     printf '\nINSTALLATION INTERROMPUE (code %s)\n' "$1"
-    echo "Le plus souvent, la connexion internet a été coupée pendant un téléchargement."
-    echo "Vérifie-la, puis double-clique de nouveau sur install.command."
+    printf '%s\npuis double-clique de nouveau sur install.command.\n' "$CAUSE"
   fi
+  if [ "$SWAPPED" -eq 1 ]; then rollback; fi
+  rm -rf "$NEW"
   read -n 1 -s -r -p "Appuie sur une touche pour fermer cette fenêtre." || true
   echo
 }
@@ -80,19 +120,15 @@ MODEL_READY=1
 (cd "$HERE" && PYTHONDONTWRITEBYTECODE=1 "$PY" -m voixflash.engine) || MODEL_READY=0
 
 # -------------------------------------------------------------------- application --
-# Seulement maintenant : un téléchargement raté laisse l'ancienne version en service.
+# Seulement maintenant : un téléchargement raté laisse l'ancienne version en service. Et tout
+# est préparé à côté AVANT de l'arrêter : un disque plein aussi.
 echo "4/4  Application et démarrage automatique"
-launchctl bootout "$SERVICE" 2>/dev/null || true
-for _ in $(seq 20); do
-  launchctl print "$SERVICE" >/dev/null 2>&1 || break       # l'arrêt est asynchrone
-  sleep 0.5
-done
-rm -rf "$APP_DIR/voixflash"
-cp -R "$HERE/voixflash" "$APP_DIR/voixflash"
-rm -f "$APP_DIR/voixflash.py"                                # versions antérieures à 1.7
+CAUSE="L'application n'a pas pu être copiée. Regarde s'il reste de la place sur le disque,"
+rm -rf "$NEW"
+cp -R "$HERE/voixflash" "$NEW"
 
 # plistlib échappe les caractères spéciaux que pourrait contenir le chemin.
-"$PY" - "$PLIST" "$LABEL" "$PY" "$APP_DIR" "$LOG" <<'PYTHON'
+"$PY" - "$APP_DIR/agent.nouveau" "$LABEL" "$PY" "$APP_DIR" "$LOG" <<'PYTHON'
 import plistlib
 import sys
 
@@ -111,25 +147,27 @@ with open(path, "wb") as f:
     }, f)
 PYTHON
 
-touch "$LOG"
-LOG_SIZE="$(stat -f %z "$LOG")"
-new_log() { tail -c "+$((LOG_SIZE + 1))" "$LOG"; }
-launchctl enable "$SERVICE"
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
+rm -rf "$OLD" "$OLD_PLIST"
+if [ -f "$PLIST" ]; then cp "$PLIST" "$OLD_PLIST"; fi
+SWAPPED=1
+stop_service
+if [ -d "$APP_DIR/voixflash" ]; then mv "$APP_DIR/voixflash" "$OLD"; fi
+mv "$NEW" "$APP_DIR/voixflash"
+mv "$APP_DIR/agent.nouveau" "$PLIST"
+rm -f "$STARTED"
+start_service || stop "macOS a refusé de lancer l'application."
 
 # On n'annonce la réussite qu'après l'avoir constatée.
-STARTED=0
-for _ in $(seq 30); do
+for _ in $(seq "$START_WAIT"); do
+  if [ -s "$STARTED" ]; then break; fi
   sleep 1
-  if new_log | grep "démarré (modèle" >/dev/null; then
-    STARTED=1
-    break
-  fi
 done
-if [ "$STARTED" -eq 0 ] || ! launchctl print "$SERVICE" | grep "state = running" >/dev/null; then
-  new_log | tail -n 20
-  stop "L'application n'a pas démarré. Journal complet : $LOG"
+if [ ! -s "$STARTED" ] || ! launchctl print "$SERVICE" | grep "state = running" >/dev/null; then
+  if [ -f "$LOG" ]; then tail -n 20 "$LOG"; fi
+  stop "La nouvelle version n'a pas démarré. Les dernières lignes de son journal sont ci-dessus."
 fi
+SWAPPED=0
+rm -rf "$OLD" "$OLD_PLIST" "$APP_DIR/voixflash.py"           # .py : versions antérieures à 1.7
 
 printf '\nVoixFlash est installé et tourne.\n\n'
 if [ "$MODEL_READY" -eq 0 ]; then
