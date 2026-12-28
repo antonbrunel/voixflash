@@ -1,0 +1,52 @@
+[project]
+name = "voixflash"
+version = "1.7.0"
+description = "Offline push-to-talk dictation and meeting transcription for Apple Silicon Macs (French interface)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+# The installer creates a 3.12 environment and macOS ties its permissions to that binary.
+requires-python = "==3.12.*"
+dependencies = [
+  "av",
+  "faster-whisper",
+  "numpy",
+  "pynput",
+  "pyobjc-framework-applicationservices",
+  "pyobjc-framework-cocoa",
+  "pyobjc-framework-quartz",
+  "rumps",
+  "sounddevice",
+]
+
+[dependency-groups]
+dev = ["mypy", "pytest", "ruff"]
+
+[tool.uv]
+# An application run in place, not a library to build and publish.
+package = false
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP", "SIM", "C4", "RET", "PIE"]
+
+[tool.mypy]
+files = ["voixflash"]
+strict = true
+
+[[tool.mypy.overrides]]
+# Bibliothèques publiées sans types.
+module = [
+    "AppKit", "ApplicationServices", "Foundation", "PyObjCTools.*", "Quartz", "faster_whisper.*",
+    "objc", "pynput.*", "rumps", "sherpa_onnx", "sounddevice",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--strict-markers --strict-config"
