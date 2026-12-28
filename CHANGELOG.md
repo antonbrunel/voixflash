@@ -1,6 +1,6 @@
 # Journal des versions
 
-## 1.7.0 (non publiée)
+## 1.7.0 (28 décembre 2026)
 
 Le code tient dans un paquet de plusieurs modules au lieu d'un seul fichier, avec des tests. Les
 réglages, l'historique, le vocabulaire et les autorisations de la 1.6 sont repris tels quels.
