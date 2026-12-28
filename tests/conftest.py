@@ -27,6 +27,7 @@ def empty_home():
     for path in (config.APP_HOME, config.TRANSCRIPTS_DIR):
         shutil.rmtree(path, ignore_errors=True)
     config.ensure_dirs()
+    config.ensure_transcripts_dir()
     history.init()
 
 

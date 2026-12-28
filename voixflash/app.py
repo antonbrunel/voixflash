@@ -47,11 +47,14 @@ from voixflash.config import (
     CONFIG_PATH,
     CPU_THREADS,
     DIAG_PATH,
+    STARTED_PATH,
     TRANSCRIPTS_DIR,
     VOCAB_PATH,
+    ensure_transcripts_dir,
     load_config,
     log,
     save_json,
+    save_text,
     trim_logs,
 )
 from voixflash.guide import guide_text
@@ -90,6 +93,7 @@ STATE_SYMBOLS = {
 
 MEETING_START = "Démarrer une réunion"
 MEETING_STOP = "Arrêter la réunion"
+MEETING_STOPPING = "Arrêt de la réunion…"
 IMPORT_START = "Importer un fichier audio…"
 CANCEL_JOB = "Annuler la transcription"
 DIARIZATION = "Séparer les locuteurs (réunions)"
@@ -98,12 +102,18 @@ LANGUAGES = [("Français", "fr"), ("Anglais", "en"), ("Automatique (détection)"
 MAX_MEETING_S = 3 * 3600
 MAX_HELD_S = 120             # touche tenue : relâchement perdu
 MAX_HANDSFREE_S = 600        # mains libres : micro oublié
+CLOSE_WAIT_S = 15.0          # micro disparu : on transcrit ce qui a été reçu
 RELEASE_TAIL_S = 0.2         # le dernier mot est encore dans les tampons au relâchement
 IMPORT_WARN_S = 30 * 60
 # Au-delà, le champ de rumps (sans défilement) fige l'interface : on passe par TextEdit.
 LONG_TEXT_CHARS = 4000
 
 BUSY = "Une transcription est déjà en cours, réessaie dans un instant."
+DOCUMENTS_REFUSED = (
+    "macOS ne laisse pas VoixFlash utiliser le dossier Documents. La dictée et les réunions "
+    "marchent, mais les exports et les longs textes ne peuvent pas y être écrits.\n\nPour "
+    "l'autoriser : Réglages Système › Confidentialité et sécurité › Fichiers et dossiers › "
+    "Python › Documents, puis « Redémarrer VoixFlash ».")
 NOT_READY = "Le moteur de transcription se charge encore, réessaie dans un instant."
 
 
@@ -121,6 +131,9 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         self._lock = threading.Lock()              # protège _job et son lien avec l'enregistrement
         self._job: str | None = None               # "flash", "meeting" ou "import"
         self._cancel_job = threading.Event()
+        # Vrai quand le menu propose « Annuler ». Thread principal, comme le titre affiché :
+        # un clic ne peut pas annuler ce que l'écran ne proposait pas d'annuler.
+        self._cancel_offered = False
         self._ui: queue.Queue[tuple[Callable[..., Any], tuple[Any, ...]]] = queue.Queue()
         self._dialogs: queue.Queue[tuple[Callable[..., Any], tuple[Any, ...]]] = queue.Queue()
         self._dialog_open = False
@@ -161,7 +174,11 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
             self._commands.put(self.recorder.request_permission)
         if first_run:
             self._post_dialog(self._show_welcome)
-        self._recover()
+        self._recover_meetings()
+        # À part : la demande d'accès à Documents bloque l'appel jusqu'à la réponse.
+        self._recovery = threading.Thread(target=self._recover_imports, daemon=True)
+        self._recovery.start()
+        self._post(save_text, STARTED_PATH, f"{APP_VERSION}\n")      # la boucle principale tourne
         log(f"{APP_NAME} {APP_VERSION} démarré (modèle demandé : {self.config['model']}).")
 
     # ================================================================ thread principal ==
@@ -223,8 +240,16 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         self._post(self._show_state, state)
 
     def _rest(self) -> None:
-        """Icône de repos, qui dit la vérité si le moteur n'est pas encore là."""
-        self._state("loading" if self.engine.loading else "idle")
+        self._post(self._show_rest)
+
+    def _show_rest(self) -> None:
+        """Icône de ce qui se passe vraiment à cet instant. Le micro ouvert passe avant tout."""
+        if self.recorder.current is not None:
+            self._show_state("recording")
+        elif self._job is not None:
+            self._show_state("transcribing")
+        else:
+            self._show_state("idle" if self.engine.loaded else "loading")
 
     # ================================================================= menus ==
     def _build_menu(self) -> None:
@@ -397,12 +422,11 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
             self._info("Téléchargement du modèle",
                        f"« {engine.model_label(name)} » se télécharge, une seule fois. L'icône "
                        "micro se remplit quand c'est prêt. Ensuite, tout est hors-ligne.")
-        self._state("loading")
         self.engine.request(name, announce=True)
+        self._rest()
 
     def _engine_ready(self, name: str, announce: bool) -> None:
-        if self.recorder.current is None and self._job is None:
-            self._state("idle")
+        self._rest()
         if announce:
             self._info("Modèle prêt", f"« {engine.model_label(name)} » est chargé.")
 
@@ -416,6 +440,7 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
             message += f" VoixFlash reprend « {engine.model_label(fallback)} »."
             self._set("model", fallback)
             self._post_dialog(self._refresh_quality_menu)
+        self._rest()
         self._error(message)
 
     def _ready_or_explain(self) -> bool:
@@ -500,7 +525,8 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         capture = self.recorder.current
         if capture is None or capture.mode != "flash" or self.recorder.detach() is not capture:
             return
-        self.recorder.close(capture, reason="annulee")
+        # À part : un périphérique disparu bloquerait ici toutes les dictées suivantes.
+        self.recorder.close_in_background(capture, "annulee")
         self.sounds.play("error")
         self._rest()
 
@@ -536,13 +562,18 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
             self._job = mode
             self._cancel_job.clear()
         self._state("transcribing")
+        if mode == "meeting":
+            self._post(setattr, self.meeting_item, "title", MEETING_STOPPING)
         threading.Thread(target=self._finish_recording, args=(capture,), daemon=True).start()
 
     def _finish_recording(self, capture: Capture) -> None:
         try:
             if capture.mode == "flash":
                 time.sleep(RELEASE_TAIL_S)
-            self.recorder.close(capture)
+            closing = self.recorder.close_in_background(capture)
+            closing.join(CLOSE_WAIT_S)
+            if closing.is_alive():
+                log("Fermeture du micro bloquée, transcription de ce qui a été reçu.")
             self._transcribe(capture.mode, capture.audio(), capture.marks, capture.backup)
         except Exception as e:
             self._transcription_failed(e, capture.backup)
@@ -565,18 +596,32 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         self._rest()
 
     def _reset_job_titles(self) -> None:
+        if self._job is not None:
+            return                    # un autre travail a déjà pris la place, avec ses titres
+        self._cancel_offered = False
         if self.recorder.current is None:
             self.meeting_item.title = MEETING_START
         self.import_item.title = IMPORT_START
+
+    def _offer_cancel(self, item: rumps.MenuItem, percent: int | None = None) -> None:
+        if self._job is not None and not self._cancel_job.is_set():
+            self._cancel_offered = True
+            item.title = f"{CANCEL_JOB}…" + ("" if percent is None else f" ({percent} %)")
+
+    def _cancel(self, item: rumps.MenuItem) -> None:
+        if self._cancel_offered:
+            self._cancel_offered = False
+            self._cancel_job.set()
+            item.title = "Annulation en cours…"
 
     def _progress(self, item: rumps.MenuItem) -> Callable[[int], None]:
         shown = -1
 
         def show(percent: int) -> None:
             nonlocal shown
-            if percent != shown and not self._cancel_job.is_set():
+            if percent != shown:
                 shown = percent
-                self._post(setattr, item, "title", f"{CANCEL_JOB}… ({percent} %)")
+                self._post(self._offer_cancel, item, percent)
         return show
 
     # ============================================================== transcription ==
@@ -584,14 +629,12 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
                     backup: Backup | None) -> None:
         """Audio vers texte, historique, puis collage ou fenêtre. Thread de fond.
 
-        `backup` n'est effacé qu'une fois le texte réellement en base."""
+        `backup` n'est effacé qu'une fois le texte ENTIER réellement en base."""
         if len(audio) < media.SR // 10:
-            if backup:
-                backup.discard()
+            self._erase(backup)
             return
         if media.is_dead(audio):
-            if backup:
-                backup.discard()          # rien que des zéros
+            self._erase(backup)           # rien que des zéros
             self._error("Le micro n'a rien capté du tout (signal vide). Vérifie l'entrée dans "
                         "Réglages Système › Son, et qu'aucune autre application (visio, appel) "
                         "ne l'accapare.")
@@ -608,21 +651,56 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
                 self._paste(text)
             return
 
-        self._post(setattr, self.meeting_item, "title", f"{CANCEL_JOB}…")
+        self._post(self._offer_cancel, self.meeting_item)
         text = transcription.transcribe_meeting(model, audio, self.config, marks,
                                                 self._progress(self.meeting_item),
-                                                self._cancel_job.is_set)
+                                                self._cancel_job.is_set,
+                                                backup.draft_path if backup else None)
+        cancelled = self._cancel_job.is_set()
+        if not text and cancelled:
+            self._info("Transcription annulée",
+                       f"Aucun texte n'avait encore été transcrit.{self._kept(backup)}")
+            return
         if not text:
-            kept = (" L'enregistrement est conservé : il te sera reproposé au prochain "
-                    "démarrage, pour réessayer avec une autre qualité ou une autre langue."
-                    if backup else "")
             self._error("Aucun texte n'a été détecté dans la réunion (micro trop faible, trop "
-                        f"loin, ou silence).{kept}")
+                        f"loin, ou silence).{self._kept(backup)} Tu pourras alors essayer une "
+                        "autre qualité ou une autre langue.")
             return
         entry = self._save(mode, text)
-        if backup and entry["id"] is not None:
-            backup.discard()
-        self._show_result(entry)
+        if entry["id"] is not None and not cancelled:
+            self._erase(backup)
+        elif entry["id"] is not None and backup:
+            self._remove(backup.draft_path)      # ce texte-là est en base, l'audio reste
+        self._show_result(entry, cancelled, self._kept(backup))
+
+    @staticmethod
+    def _kept(backup: Backup | None) -> str:
+        """Ce qu'il reste de l'audio, à dire quand la transcription n'est pas complète."""
+        if backup is None:
+            return ""
+        if backup.broken:
+            return " Seul le début de l'enregistrement a pu être sauvegardé sur le disque."
+        return " L'enregistrement est conservé : il te sera proposé au prochain démarrage."
+
+    @staticmethod
+    def _erase(backup: Backup | None) -> bool:
+        """Efface une sauvegarde devenue inutile. Un refus ne remet pas le texte en cause :
+        l'enregistrement sera seulement reproposé au prochain démarrage."""
+        try:
+            if backup is not None:
+                backup.discard()
+            return True
+        except OSError as e:
+            log(f"sauvegarde de réunion non effacée : {e}")
+            return False
+
+    @staticmethod
+    def _remove(path: str) -> None:
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError as e:
+            log(f"brouillon non effacé : {e}")
 
     def _save(self, mode: str, text: str) -> history.Entry:
         entry = history.add(mode, text)
@@ -631,17 +709,16 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         self._post_dialog(self._refresh_history_menu)
         return entry
 
-    def _show_result(self, entry: history.Entry) -> None:
-        if self._cancel_job.is_set():
-            self._info("Transcription interrompue",
-                       "La partie déjà transcrite est dans l'historique.")
+    def _show_result(self, entry: history.Entry, cancelled: bool, kept: str = "") -> None:
+        if cancelled:
+            where = (" est dans l'historique." if entry["id"] is not None
+                     else " va s'afficher : copie-la, elle n'a pas pu être enregistrée.")
+            self._info("Transcription interrompue", f"La partie déjà transcrite{where}{kept}")
         self._post_dialog(self._show_transcript, entry)
 
     def _transcription_failed(self, error: Exception, backup: Backup | None) -> None:
         log(f"transcription : {type(error).__name__} : {error}")
-        kept = (" L'enregistrement est conservé : il te sera proposé au prochain démarrage."
-                if backup else "")
-        self._error(f"La transcription a échoué : {error}.{kept}")
+        self._error(f"La transcription a échoué : {error}.{self._kept(backup)}")
 
     # =================================================================== réunions ==
     def toggle_meeting(self, sender: rumps.MenuItem) -> None:
@@ -650,11 +727,11 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
             if capture.mode == "meeting":
                 self._stop_recording("meeting")
         elif self._job == "meeting":
-            self._cancel_job.set()
-            sender.title = "Annulation en cours…"
+            self._cancel(sender)
         elif self._job is not None:
             self._error(BUSY)
         elif self._ready_or_explain() and self._start_recording("meeting"):
+            self._cancel_offered = False
             sender.title = MEETING_STOP
 
     def place_marker(self, _sender: Any) -> None:
@@ -671,19 +748,41 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         if note is not None:
             capture.mark(moment, note)
 
-    def _recover(self) -> None:
-        """Au démarrage : réunions et imports coupés net par un plantage ou une coupure."""
-        for backup in interrupted_meetings():
-            self._post_dialog(self._offer_recovery, backup)
-        imports = transcription.recover_interrupted_imports()
+    # Au démarrage : ce qu'un plantage ou une coupure a interrompu. Aucune exception ne doit
+    # sortir d'ici : launchd relancerait l'app en boucle.
+    def _recover_meetings(self) -> None:
+        try:
+            if transcription.recover_meeting_drafts():
+                self._post_dialog(self._refresh_history_menu)
+                self._info("Transcription de réunion interrompue",
+                           "VoixFlash s'est fermé pendant la transcription d'une réunion. La "
+                           "partie déjà transcrite est dans l'historique.")
+        except OSError as e:
+            log(f"récupération d'un brouillon de réunion : {e}")
+        try:
+            for backup in interrupted_meetings():
+                self._post_dialog(self._offer_recovery, backup)
+        except OSError as e:
+            log(f"recherche des réunions interrompues : {e}")
+            self._error("Le dossier où VoixFlash sauvegarde l'audio des réunions est illisible "
+                        f"({e}). Une réunion coupée par un plantage ne serait pas récupérée.")
+
+    def _recover_imports(self) -> None:
+        try:
+            ensure_transcripts_dir()
+            imports = transcription.recover_interrupted_imports()
+        except OSError as e:
+            log(f"accès à Documents : {e}")
+            self._error(DOCUMENTS_REFUSED)
+            return
         if imports:
             self._post_dialog(self._refresh_history_menu)
             detail = "\n".join(f"• {name} ({words} mots)" for name, words in imports)
-            self._info("Transcription de fichier interrompue",
-                       "VoixFlash s'est fermé pendant la transcription d'un fichier. La partie "
-                       "déjà transcrite est dans l'historique et dans le dossier "
+            self._info("Transcription interrompue",
+                       "VoixFlash s'est fermé pendant une transcription. La partie déjà "
+                       "transcrite est dans l'historique et dans le dossier "
                        f"« {os.path.basename(TRANSCRIPTS_DIR)} » :\n\n{detail}\n\n"
-                       "Pour avoir la fin, relance l'import du fichier.")
+                       "Pour avoir la fin d'un fichier importé, relance son import.")
 
     def _offer_recovery(self, backup: Backup) -> None:
         if self._job is not None or self.recorder.current is not None:
@@ -697,8 +796,8 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         if choice == dialogs.OTHER:
             if dialogs.confirm(f"Supprimer définitivement cet enregistrement de {length} ? "
                                "Il ne pourra plus être transcrit.",
-                               ok="Supprimer", cancel="Le garder"):
-                backup.discard()
+                               ok="Supprimer", cancel="Le garder") and not self._erase(backup):
+                dialogs.error("L'enregistrement n'a pas pu être supprimé.")
         elif choice == dialogs.OK:
             if self._begin_job("meeting"):
                 threading.Thread(target=self._run_recovery, args=(backup,), daemon=True).start()
@@ -716,8 +815,7 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
     # ==================================================================== imports ==
     def toggle_import(self, sender: rumps.MenuItem) -> None:
         if self._job == "import":
-            self._cancel_job.set()
-            sender.title = "Annulation en cours…"
+            self._cancel(sender)
             return
         if self._job is not None or self.recorder.current is not None:
             self._error(BUSY)
@@ -740,7 +838,7 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         if not self._begin_job("import"):
             self._error(BUSY)
             return
-        sender.title = f"{CANCEL_JOB}…"
+        self._offer_cancel(sender)
         threading.Thread(target=self._run_import, args=(path, duration), daemon=True).start()
 
     def _estimate(self, duration: float) -> float:
@@ -764,9 +862,9 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
                 failure, text = e, e.text
             if text:
                 entry = self._save("meeting", text)
-                if entry["id"] is not None and os.path.exists(draft):
-                    os.remove(draft)
-                self._show_result(entry)
+                if entry["id"] is not None:
+                    self._remove(draft)
+                self._show_result(entry, self._cancel_job.is_set())
                 if failure:
                     self._error(f"Lecture interrompue ({failure}). La partie déjà transcrite "
                                 "est dans l'historique.")
@@ -851,6 +949,11 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         if ticks % 15 == 0:
             capture.report("battement")        # dit si un micro s'est tu en pleine réunion
         if capture.mode == "meeting":
+            if capture.backup is not None and capture.backup.broken and not capture.warned:
+                capture.warned = True
+                self._error("La réunion ne se sauvegarde plus sur le disque (disque plein ?). "
+                            "Elle continue de s'enregistrer en mémoire : ne quitte pas "
+                            "VoixFlash avant la fin de la transcription.")
             if capture.elapsed > MAX_MEETING_S:
                 self._stop_recording("meeting")
                 self._error("Réunion arrêtée automatiquement après 3 h.")
@@ -1026,14 +1129,18 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
             self._search = None
             self._refresh_history_menu()
 
-    def _export(self, prefix: str, content: str) -> str | None:
+    def _write_export(self, prefix: str, content: str) -> str:
         stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         extension = "md" if self.config["export_markdown"] else "txt"
         path = os.path.join(TRANSCRIPTS_DIR, f"{prefix}_{stamp}.{extension}")
+        ensure_transcripts_dir()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return path
+
+    def _export(self, prefix: str, content: str) -> str | None:
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(content)
-            return path
+            return self._write_export(prefix, content)
         except OSError as e:
             dialogs.error(f"Échec de l'export : {e}")
             return None
@@ -1058,12 +1165,22 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
         text, title = entry["text"], f"Transcription · {mode_label(entry['mode']).lower()}"
         when = f"{day_label(entry['ts'])} {clock_label(entry['ts'])}"
         if len(text) > LONG_TEXT_CHARS:
-            path = self._export("reunion" if entry["mode"] == "meeting" else "dictee",
-                                export_entry(entry, self.config["export_markdown"]))
-            if path is None:
+            size = f"{when}\n\n{len(text.split())} mots"
+            stored = entry["id"] is not None
+            try:
+                path = self._write_export("reunion" if entry["mode"] == "meeting" else "dictee",
+                                          export_entry(entry, self.config["export_markdown"]))
+            except OSError as e:
+                log(f"export automatique : {e}")
+                if dialogs.alert(title, f"{size}. Le texte est trop long pour cette fenêtre et n'a "
+                                 f"pas pu être écrit dans Documents ({e.strerror}).\n\n"
+                                 + ("Il est dans l'historique." if stored else
+                                    "Il n'est PAS dans l'historique non plus : copie-le."),
+                                 ok="Copier", cancel="Fermer") == dialogs.OK:
+                    self.clipboard.copy(text)
                 return
-            choice = dialogs.alert(title, f"{when}\n\n{len(text.split())} mots, dans l'historique "
-                                   f"et dans un fichier :\n{path}",
+            choice = dialogs.alert(title, size + (", dans l'historique et" if stored else ",")
+                                   + f" dans un fichier :\n{path}",
                                    ok="Ouvrir le texte", cancel="Fermer", other="Copier")
             if choice == dialogs.OK:
                 macos.run([macos.OPEN, "-e", path])
@@ -1083,7 +1200,8 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
             self._save(entry["mode"], edited)          # nouvelle entrée, l'original reste
         elif clicked == remove and dialogs.confirm("Supprimer cette entrée de l'historique ?",
                                                    ok="Supprimer"):
-            history.delete(entry["id"])
+            if not history.delete(entry["id"]):
+                dialogs.error("L'entrée n'a pas pu être entièrement effacée.")
             self._refresh_history_menu()
         elif clicked == name:
             self._name_speakers(entry, edited)
@@ -1217,11 +1335,8 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
                 return False
         capture = self.recorder.detach()
         if capture is not None:
-            # Dans un thread borné : un périphérique disparu peut bloquer la fermeture.
-            closing = threading.Thread(target=self.recorder.close, args=(capture, "fermeture"),
-                                       daemon=True)
-            closing.start()
-            closing.join(timeout=5.0)
+            # Attente bornée : un périphérique disparu peut bloquer la fermeture.
+            self.recorder.close_in_background(capture, "fermeture").join(timeout=5.0)
         if self._listener is not None:
             self._listener.stop()
         log(f"{verb}.")

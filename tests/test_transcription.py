@@ -106,7 +106,7 @@ def test_import_draft_and_failure(settings, blocks):
 def test_speaker_keeps_one_header_across_blocks(settings, blocks, monkeypatch):
     settings.update(diarization_enabled=True, diarize_imports=True)
     monkeypatch.setattr(speakers, "ready", lambda: True)
-    monkeypatch.setattr(speakers, "diarize_block", lambda audio, registry: [(0.0, 10.0, 0)])
+    monkeypatch.setattr(speakers, "diarize_block", lambda *_args: [(0.0, 10.0, 0)])
     model = FakeModel([segment(0, 2, "Un.")], [segment(0, 2, "Deux.")])
     text = transcribe_file(model, "x", 20.0, settings, partial_path(), ignore, never)
     assert text.count("- Locuteur 1 :") == 1
@@ -130,3 +130,31 @@ def test_interrupted_import_is_kept_when_the_database_refuses(monkeypatch):
     monkeypatch.setattr(history, "add", lambda mode, text: {"id": None})
     assert recover_interrupted_imports() == []
     assert os.path.exists(draft)
+
+
+def test_draft_that_cannot_be_written_does_not_stop_the_import(settings, blocks):
+    model = FakeModel([segment(0, 2, "Un.")], [segment(0, 2, "Deux.")])
+    text = transcribe_file(model, "x", 20.0, settings, "/absent/brouillon.txt", ignore, never)
+    assert "Un." in text and "Deux." in text
+
+
+def test_meeting_text_is_written_as_it_comes(settings, tmp_path):
+    draft = tmp_path / "brouillon.txt"
+
+    def passages():
+        for i in range(12):
+            yield segment(i, i + 1, f"Phrase {i}.")
+        assert "Phrase 9." in draft.read_text(encoding="utf-8")
+        raise RuntimeError("plantage")
+    with pytest.raises(RuntimeError, match="plantage"):
+        transcribe_meeting(FakeModel(passages()), AUDIO, settings, [], ignore, never, str(draft))
+
+
+def test_draft_left_by_an_older_version_is_recovered():
+    old = os.path.join(config.TRANSCRIPTS_DIR, "reunion_transcription_en_cours.txt")
+    with open(old, "w", encoding="utf-8") as f:
+        f.write("texte ancien")
+    [(name, words)] = recover_interrupted_imports()
+    assert name.startswith("reunion_interrompue_") and words == 2
+    assert history.last("meeting")["text"] == "texte ancien"
+    assert not os.path.exists(old)

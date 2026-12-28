@@ -27,6 +27,8 @@ class Backup:
     def __init__(self, raw_path: str) -> None:
         self.raw_path = raw_path
         self.meta_path = raw_path[:-4] + ".json"
+        self.draft_path = raw_path[:-4] + ".txt"      # texte au fil de la transcription
+        self.broken = False                           # l'écriture s'est arrêtée en route
         self.meta: dict[str, Any] = load_json(self.meta_path, {})
         self._queue: queue.Queue[bytes | None] = queue.Queue()
         self._thread: threading.Thread | None = None
@@ -55,6 +57,7 @@ class Backup:
             file = open(self.raw_path, "wb")  # noqa: SIM115 (fermé en fin de boucle)
         except OSError as e:
             log(f"sauvegarde de réunion impossible : {e}")
+            self.broken = True
         while (block := self._queue.get()) is not None:
             if file is None:
                 continue          # disque plein ou refusé : on vide la file, sinon elle enfle
@@ -67,12 +70,14 @@ class Backup:
                     unsynced = 0
             except OSError as e:
                 log(f"sauvegarde de réunion interrompue : {e}")
+                self.broken = True
                 file = None
         if file is not None:
             try:
                 file.close()
             except OSError as e:
                 log(f"fermeture de la sauvegarde : {e}")
+                self.broken = True
 
     def close(self) -> None:
         if self._thread is not None:
@@ -81,7 +86,8 @@ class Backup:
             self._thread = None
 
     def discard(self) -> None:
-        for path in (self.raw_path, self.meta_path):
+        """Lève OSError si un fichier résiste : à l'appelant de dire ce qu'il en est."""
+        for path in (self.raw_path, self.meta_path, self.draft_path):
             if os.path.exists(path):
                 os.remove(path)
 
@@ -104,15 +110,19 @@ class Backup:
 
 
 def interrupted_meetings() -> list[Backup]:
-    """Réunions jamais transcrites, de la plus ancienne à la plus récente."""
+    """Réunions jamais transcrites, de la plus ancienne à la plus récente. Lève OSError si
+    le dossier est illisible ; un fichier qui l'est, lui, n'empêche pas de voir les autres."""
     found = []
     for name in sorted(os.listdir(MEETING_RAW_DIR)):
         if name.startswith(_BACKUP_PREFIX) and name.endswith(".raw"):
             backup = Backup(os.path.join(MEETING_RAW_DIR, name))
-            if backup.duration < 1.0:
-                backup.discard()
-            else:
-                found.append(backup)
+            try:
+                if backup.duration < 1.0:
+                    backup.discard()
+                else:
+                    found.append(backup)
+            except OSError as e:
+                log(f"sauvegarde de réunion illisible : {e}")
     return found
 
 
@@ -140,6 +150,7 @@ class Capture:
         self.marks: list[tuple[float, str]] = []
         self.stream: Any = None
         self.backup: Backup | None = None
+        self.warned = False                    # sauvegarde arrêtée : déjà dit
         self.ready = threading.Event()         # premier bloc reçu : « parle » est honnête
         self.blocks = self.null_blocks = self.glitches = 0
         self.first_block: float | None = None
@@ -208,12 +219,15 @@ class Recorder:
         if self._open(capture):
             if self.current is capture:
                 return True
-            self.close(capture, reason="abandon")     # retirée pendant l'ouverture du micro
+            self.close_in_background(capture, "abandon")   # retirée pendant l'ouverture
             return False
         self.detach()
         if capture.backup is not None:
             capture.backup.close()
-            capture.backup.discard()
+            try:
+                capture.backup.discard()
+            except OSError as e:
+                log(f"sauvegarde vide non effacée : {e}")
         return False
 
     def detach(self) -> Capture | None:
@@ -236,13 +250,20 @@ class Recorder:
             capture.backup.close()
         capture.report("micro_ferme", motif=reason)
 
+    def close_in_background(self, capture: Capture, reason: str = "fin") -> threading.Thread:
+        """Même chose dans un thread, que l'appelant peut attendre un temps borné."""
+        thread = threading.Thread(target=self.close, args=(capture,),
+                                  kwargs={"reason": reason}, daemon=True)
+        thread.start()
+        return thread
+
     def request_permission(self) -> None:
         """Ouvre brièvement le micro : c'est ce qui déclenche la demande de macOS et
         inscrit l'app dans la liste « Microphone » des réglages."""
         capture = Capture("autorisation")
         if self._open(capture):
             capture.ready.wait(0.5)
-            self.close(capture, reason="autorisation")
+            self.close_in_background(capture, "autorisation")
 
     def _close_stream(self, stream: Any) -> None:
         try:
@@ -295,5 +316,3 @@ class Recorder:
             native, channels = 48000, 1
         combos = [(sr, n) for n in ((2, 1) if channels >= 2 else (1,)) for sr in (SR, native)]
         return list(dict.fromkeys(combos))
-
-

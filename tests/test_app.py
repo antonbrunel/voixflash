@@ -3,6 +3,7 @@
 import functools
 import os
 import re
+import threading
 import time
 
 import pytest
@@ -71,13 +72,14 @@ def make(monkeypatch, mic, shown):  # noqa: F811
     monkeypatch.setattr(app_module, "Clipboard",
                         functools.partial(clipboard_module.Clipboard, board, press_paste))
 
-    def build(model):
+    def build(model, wait_recovery=True):
         monkeypatch.setattr(app_module.engine, "Engine",
                             functools.partial(engine.Engine, loader=lambda name: model))
         app = app_module.VoixFlashApp()
         app.pasted = pasted
         wait_for(lambda: app.engine.usable and app.recorder.current is None
-                 and app._commands.empty())
+                 and app._commands.empty()
+                 and not (wait_recovery and app._recovery.is_alive()))
         pump(app)
         return app
     yield build
@@ -275,3 +277,214 @@ def test_guide_names_menu_lines_that_exist(make):
     for name in re.findall(r"« Réunions › ([^»…]+?)…? »", text):
         assert name in lines, name
     assert max(map(len, guide.guide_text(app.config).split("\n"))) <= 78
+
+
+# --------------------------------------------------------- ce qui ne doit pas se perdre --
+LONG = [segment(i, i + 1, "Un mot de réunion. " * 20) for i in range(50)]
+
+
+def meeting(app):
+    app.toggle_meeting(app.meeting_item)
+    wait_for(lambda: app.recorder.current.frames)
+    app.toggle_meeting(app.meeting_item)
+
+
+def slow_close(monkeypatch, app, seconds):
+    """Un micro lent à se fermer. Renvoie l'événement qui le libère."""
+    released, close = threading.Event(), app.recorder.close
+
+    def slow(capture, *args, **options):
+        released.wait(seconds)
+        close(capture, *args, **options)
+    monkeypatch.setattr(app.recorder, "close", slow)
+    return released
+
+
+def refuse(monkeypatch, folder, error):
+    """Toute écriture dans `folder` échoue."""
+    def refusing(path, mode="r", *args, **options):
+        if str(path).startswith(folder) and mode != "r":
+            raise error
+        return open(path, mode, *args, **options)
+    monkeypatch.setattr(app_module, "open", refusing, raising=False)
+
+
+@pytest.fixture
+def documents_refused():
+    os.chmod(config.TRANSCRIPTS_DIR, 0)
+    yield
+    os.chmod(config.TRANSCRIPTS_DIR, 0o755)
+
+
+def test_app_starts_and_explains_when_documents_is_refused(documents_refused, make, shown):
+    app = make(FakeModel([segment(0, 1, "Bonjour.")]))
+    assert [m for m in shown if "Documents" in m and "Fichiers et dossiers" in m]
+    hold(app)
+    finish(app)
+    assert app.pasted == ["Bonjour."]
+
+
+def test_app_starts_when_the_meeting_folder_is_unreadable(make, shown):
+    os.chmod(config.MEETING_RAW_DIR, 0)
+    try:
+        make(FakeModel())
+    finally:
+        os.chmod(config.MEETING_RAW_DIR, 0o755)
+    assert any("illisible" in message for message in shown)
+
+
+def test_start_is_announced_even_while_macos_waits_for_an_answer(make, monkeypatch):
+    answered = threading.Event()
+    monkeypatch.setattr(app_module, "ensure_transcripts_dir", lambda: answered.wait(5))
+    app = make(FakeModel(), wait_recovery=False)
+    assert os.path.getsize(config.STARTED_PATH)
+    assert app._recovery.is_alive() and not answered.is_set()
+    answered.set()
+    app._recovery.join()
+
+
+def test_second_click_on_stop_does_not_cancel(make, monkeypatch):
+    app = make(FakeModel([segment(i, i + 1, f"Phrase {i}.") for i in range(50)]))
+    released = slow_close(monkeypatch, app, 5)
+    meeting(app)
+    pump(app)
+    assert app.meeting_item.title == app_module.MEETING_STOPPING
+    app.toggle_meeting(app.meeting_item)
+    released.set()
+    finish(app)
+    assert "Phrase 49." in history.last("meeting")["text"]
+
+
+def test_cancelled_meeting_keeps_its_audio_and_its_text(make, shown):
+    app = make(FakeModel())
+    app.toggle_meeting(app.meeting_item)
+    wait_for(lambda: app.recorder.current.frames)
+
+    def passages():
+        yield segment(0, 1, "Début.")
+        pump(app)
+        assert app_module.CANCEL_JOB in app.meeting_item.title
+        app.toggle_meeting(app.meeting_item)
+        yield segment(1, 2, "Suite.")
+        yield segment(2, 3, "Jamais.")
+    app.engine._model.blocks = [passages()]
+    app.toggle_meeting(app.meeting_item)
+    # Le faux moteur joue ici la boucle principale : seul moment où le clic est possible.
+    wait_for(lambda: app._job is None)
+    pump(app)
+    assert history.last("meeting")["text"] == "Début. Suite."
+    [kept] = recorder.interrupted_meetings()
+    assert not os.path.exists(kept.draft_path)
+    assert any("conservé" in message for message in shown)
+
+
+def test_long_text_can_still_be_copied_when_the_disk_is_full(make, shown, monkeypatch):
+    app = make(FakeModel(LONG))
+    monkeypatch.setattr(history, "add", lambda mode, text: {
+        "id": None, "ts": "2026-01-01T10:00:00", "mode": mode, "text": text})
+    refuse(monkeypatch, config.TRANSCRIPTS_DIR, OSError(28, "No space left on device"))
+    shown.answers = [dialogs.CANCEL, dialogs.OK]         # « pas enregistré », puis Copier
+    meeting(app)
+    finish(app)
+    assert "PAS dans l'historique" in shown[-1]
+    copied = app.clipboard._board.stringForType_(clipboard_module.NSPasteboardTypeString)
+    assert copied and copied.count("Un mot de réunion.") == 1000
+
+
+def test_backup_that_stops_is_announced_during_the_meeting(make, shown):
+    app = make(FakeModel())
+    app.toggle_meeting(app.meeting_item)
+    backup = app.recorder.current.backup
+
+    class Full:
+        def write(self, _block):
+            raise OSError(28, "No space left on device")
+    backup.close()
+    backup._queue.put(b"\0\0")
+    backup._queue.put(None)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(recorder, "open", lambda *_a: Full(), raising=False)
+        backup._write_loop()
+    app._watch_recording(1)
+    app._watch_recording(2)
+    pump(app)
+    assert sum("ne se sauvegarde plus" in message for message in shown) == 1
+
+
+def test_stuck_microphone_does_not_block_the_next_dictation(make, monkeypatch):
+    app = make(FakeModel([segment(0, 1, "Suivante.")]))
+    released = slow_close(monkeypatch, app, 5)
+    app._on_press(Key.alt_r)
+    wait_for(lambda: app.recorder.current and app.recorder.current.stream)
+    app._on_press(Key.esc)
+    app._on_release(Key.alt_r)
+    wait_for(lambda: app.recorder.current is None)
+    app._on_press(Key.alt_r)
+    wait_for(lambda: app.recorder.current and app.recorder.current.stream, seconds=2)
+    released.set()
+    time.sleep(HELD)
+    app._on_release(Key.alt_r)
+    wait_for(lambda: app.pasted)
+    finish(app)
+    assert app.pasted == ["Suivante."]
+
+
+def test_stuck_microphone_does_not_block_the_transcription(make, monkeypatch):
+    app = make(FakeModel([segment(0, 1, "Reçue.")]))
+    released = slow_close(monkeypatch, app, 5)
+    monkeypatch.setattr(app_module, "CLOSE_WAIT_S", 0.1)
+    started = time.monotonic()
+    hold(app)
+    finish(app)
+    released.set()
+    assert app.pasted == ["Reçue."] and time.monotonic() - started < 4
+
+
+def shape(app):
+    return next(name for name, image in app._symbols.items() if image is app._icon_nsimage)
+
+
+def test_choosing_the_same_quality_leaves_the_icon_ready(make):
+    app = make(FakeModel())
+    assert shape(app) == app_module.STATE_SYMBOLS["idle"]
+    app._choose_quality(app.config["model"])
+    wait_for(lambda: not app.engine.loading)
+    pump(app)
+    assert shape(app) == app_module.STATE_SYMBOLS["idle"]
+
+
+def test_icon_shows_the_open_microphone_during_a_quality_change(make, monkeypatch):
+    app = make(FakeModel([segment(0, 1, "Oui.")]))
+    monkeypatch.setattr(engine, "model_is_cached", lambda name: True)
+    app.toggle_meeting(app.meeting_item)
+    app._choose_quality("tiny")
+    pump(app)
+    assert shape(app) == app_module.STATE_SYMBOLS["recording"]
+    wait_for(lambda: app.engine.loaded == "tiny")
+    pump(app)
+    assert shape(app) == app_module.STATE_SYMBOLS["recording"]
+
+
+def test_backup_that_cannot_be_erased_is_not_a_failed_transcription(make, shown, monkeypatch):
+    app = make(FakeModel([segment(0, 1, "Texte.")]))
+
+    def refused(_self):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(recorder.Backup, "discard", refused)
+    meeting(app)
+    finish(app)
+    assert history.last("meeting")["text"] == "Texte."
+    assert not any("échoué" in message for message in shown)
+
+
+def test_draft_of_a_crashed_transcription_goes_to_the_history(make, shown):
+    first = make(FakeModel())
+    first.toggle_meeting(first.meeting_item)
+    capture = first.recorder.detach()
+    first.recorder.close(capture)
+    config.save_text(capture.backup.draft_path, "déjà reconnu")
+    make(FakeModel())
+    assert history.last("meeting")["text"] == "déjà reconnu"
+    assert not os.path.exists(capture.backup.draft_path)
+    assert len(recorder.interrupted_meetings()) == 1            # l'audio, lui, est proposé
+    assert any("réunion interrompue" in message for message in shown)

@@ -14,6 +14,7 @@ from voixflash.config import APP_HOME, log
 
 HISTORY_DB = os.path.join(APP_HOME, "history.db")
 LEGACY_JSON = os.path.join(APP_HOME, "history.json")   # format des toutes premières versions
+LEGACY_BACKUP = LEGACY_JSON + ".bak"
 # Entrées conservées POUR CHAQUE type : mille dictées courtes ne doivent pas chasser les
 # réunions de l'historique.
 HISTORY_KEEP = 1000
@@ -100,7 +101,7 @@ def _import_legacy_json() -> None:
                 log("history.json conservé : la base contient déjà des entrées.")
                 return
             conn.executemany("INSERT INTO entries (ts, mode, text) VALUES (?, ?, ?)", rows)
-        os.replace(LEGACY_JSON, LEGACY_JSON + ".bak")
+        os.replace(LEGACY_JSON, LEGACY_BACKUP)
         log(f"Historique importé depuis history.json : {len(rows)} entrées.")
     except (OSError, ValueError, sqlite3.Error) as e:
         log(f"history.json conservé, import impossible : {e}")
@@ -185,16 +186,31 @@ def update_text(entry_id: int, text: str) -> bool:
     return _write("UPDATE entries SET text = ? WHERE id = ?", (text, entry_id))
 
 
+def _erase_traces(*files: str) -> bool:
+    """Efface les mots supprimés des autres endroits où ils restent : l'index de recherche,
+    qui ne fait que les marquer comme supprimés, et les copies de l'ancien format."""
+    done = not _fts_available or _write(
+        "INSERT INTO entries_fts(entries_fts) VALUES ('rebuild')")
+    for path in files:
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError as e:
+            log(f"historique (ancienne copie) : {e}")
+            done = False
+    return done
+
+
 def delete(entry_id: int) -> bool:
-    return _write("DELETE FROM entries WHERE id = ?", (entry_id,))
+    return (_write("DELETE FROM entries WHERE id = ?", (entry_id,))
+            and _erase_traces(LEGACY_BACKUP))       # déjà en base : rien d'autre n'est perdu
 
 
 def clear() -> bool:
-    """Vide l'historique, index de recherche compris."""
+    """Vide l'historique. history.json aussi, sinon il serait réimporté au démarrage."""
     if not _write("DELETE FROM entries"):
         return False
-    if _fts_available:
-        _write("INSERT INTO entries_fts(entries_fts) VALUES ('rebuild')")
+    done = _erase_traces(LEGACY_JSON, LEGACY_BACKUP)
     try:
         # Hors transaction : VACUUM l'exige.
         conn = sqlite3.connect(HISTORY_DB, timeout=5.0, isolation_level=None)
@@ -204,4 +220,4 @@ def clear() -> bool:
             conn.close()
     except sqlite3.Error as e:
         log(f"historique (compactage) : {e}")
-    return True
+    return done

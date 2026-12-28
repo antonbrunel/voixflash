@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from voixflash import engine, history, media, speakers
-from voixflash.config import TRANSCRIPTS_DIR, log
+from voixflash.config import MEETING_RAW_DIR, TRANSCRIPTS_DIR, log, save_text
 from voixflash.text import (
     drop_credits,
     is_probably_hallucination,
@@ -27,6 +27,8 @@ from voixflash.transcript import (
 Config = dict[str, Any]
 Progress = Callable[[int], None]
 Cancelled = Callable[[], bool]
+
+DRAFT_EVERY = 10             # passages entre deux écritures du brouillon d'une réunion
 
 
 def _cleaning_language(config: Config, info: Any) -> str:
@@ -64,8 +66,10 @@ def transcribe_dictation(model: Any, audio: media.Audio, config: Config) -> str:
 
 def transcribe_meeting(model: Any, audio: media.Audio, config: Config,
                        marks: list[tuple[float, str]], progress: Progress,
-                       cancelled: Cancelled) -> str:
-    """Texte complet d'une réunion. Annulée, elle rend ce qui était déjà reconnu."""
+                       cancelled: Cancelled, draft: str | None = None) -> str:
+    """Texte complet d'une réunion. Annulée, elle rend ce qui était déjà reconnu.
+
+    `draft` reçoit le texte brut au fil de l'eau, pour qu'un plantage ne le perde pas."""
     started = time.monotonic()
     total = len(audio) / media.SR
     language = None if config["language"] == "auto" else config["language"]
@@ -74,6 +78,8 @@ def transcribe_meeting(model: Any, audio: media.Audio, config: Config,
     for segment in segments:
         kept.append(segment)
         progress(min(99, int(segment.end / total * 100)))
+        if draft and len(kept) % DRAFT_EVERY == 0:
+            save_text(draft, " ".join(s.text.strip() for s in drop_credits(kept)))
         if cancelled():
             break
     _log_speed("Réunion transcrite", total, started)
@@ -84,7 +90,7 @@ def transcribe_meeting(model: Any, audio: media.Audio, config: Config,
     if (config["diarization_enabled"] and config["diarization_speakers"] != 1
             and not cancelled() and speakers.ready()):
         try:
-            turns = speakers.diarize(audio, config["diarization_speakers"])
+            turns = speakers.diarize(audio, config["diarization_speakers"], cancelled)
         except Exception as e:
             log(f"séparation des locuteurs abandonnée, texte simple : {e}")
     text = format_transcript(drop_credits(kept), turns, config["meeting_timestamps"])
@@ -94,6 +100,7 @@ def transcribe_meeting(model: Any, audio: media.Audio, config: Config,
 
 # -------------------------------------------------------------------------- imports --
 _PARTIAL, _INTERRUPTED = "import_partiel_", "import_interrompu_"
+_OLD_MEETING_DRAFT = "reunion_transcription_en_cours.txt"     # laissé par la 1.6 ou avant
 
 
 class ImportFailed(Exception):
@@ -145,7 +152,7 @@ def transcribe_file(model: Any, path: str, duration: float | None, config: Confi
             turns = None
             if registry is not None and kept and not cancelled():
                 try:
-                    turns = speakers.diarize_block(audio, registry)
+                    turns = speakers.diarize_block(audio, registry, cancelled)
                 except Exception as e:
                     log(f"séparation du bloc abandonnée, texte simple : {e}")
             block = format_transcript(drop_credits(kept), turns,
@@ -153,8 +160,7 @@ def transcribe_file(model: Any, path: str, duration: float | None, config: Confi
             block = _clean(block, language or "", config)
             if block:
                 pieces.append(block)
-                with open(draft, "w", encoding="utf-8") as f:
-                    f.write(text())
+                save_text(draft, text())     # raté, il ne coûte que le filet anti-plantage
             if cancelled():
                 break
             time.sleep(0.25)             # laisse respirer le processeur entre deux blocs
@@ -165,22 +171,48 @@ def transcribe_file(model: Any, path: str, duration: float | None, config: Confi
     return text()
 
 
+def _recover_draft(path: str) -> int | None:
+    """Verse un brouillon dans l'historique. Renvoie son nombre de mots, ou None s'il n'a pas
+    pu être lu ou enregistré : il reste alors en place pour le prochain démarrage."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read().strip()
+    except (OSError, ValueError) as e:
+        log(f"lecture d'un brouillon : {e}")
+        return None
+    if text and history.add("meeting", text)["id"] is None:
+        return None
+    return len(text.split())
+
+
+def recover_meeting_drafts() -> int:
+    """Texte des réunions dont la transcription a été coupée net. Renvoie leur nombre.
+    Lève OSError si le dossier est illisible."""
+    found = 0
+    for name in sorted(os.listdir(MEETING_RAW_DIR)):
+        path = os.path.join(MEETING_RAW_DIR, name)
+        if name.endswith(".txt") and (words := _recover_draft(path)) is not None:
+            os.remove(path)
+            found += words > 0
+    return found
+
+
 def recover_interrupted_imports() -> list[tuple[str, int]]:
-    """Verse dans l'historique les imports coupés net. Renvoie (nom de fichier, mots)."""
+    """Verse dans l'historique les transcriptions coupées net dont le brouillon est dans
+    Documents. Renvoie (nom de fichier, mots). Lève OSError si macOS refuse ce dossier."""
     found = []
     for name in sorted(os.listdir(TRANSCRIPTS_DIR)):
-        if not (name.startswith(_PARTIAL) and name.endswith(".txt")):
+        if name == _OLD_MEETING_DRAFT:
+            stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+            new_name = f"reunion_interrompue_{stamp}.txt"
+        elif name.startswith(_PARTIAL) and name.endswith(".txt"):
+            new_name = _INTERRUPTED + name.removeprefix(_PARTIAL)
+        else:
             continue
         path = os.path.join(TRANSCRIPTS_DIR, name)
-        try:
-            with open(path, encoding="utf-8") as f:
-                text = f.read().strip()
-            if text and history.add("meeting", text)["id"] is None:
-                continue                 # pas en base : on réessaiera au prochain démarrage
-            new_name = _INTERRUPTED + name.removeprefix(_PARTIAL)
-            os.replace(path, os.path.join(TRANSCRIPTS_DIR, new_name))
-        except (OSError, ValueError) as e:
-            log(f"récupération d'un import : {e}")
+        words = _recover_draft(path)
+        if words is None:
             continue
-        found.append((new_name, len(text.split())))
+        os.replace(path, os.path.join(TRANSCRIPTS_DIR, new_name))
+        found.append((new_name, words))
     return found
