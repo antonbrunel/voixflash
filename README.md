@@ -18,7 +18,8 @@ you want an English interface or another system, have a look at
 
 - **Dictation** in any app, by holding a key or hands-free. Your clipboard is put back afterwards.
 - **Meetings** up to 3 hours. The audio is written to disk as you go, so a crash does not lose the
-  recording. Press the dictation key during a meeting to mark a moment.
+  recording. Cancelling a transcription does not either. Press the dictation key during a meeting to
+  mark a moment.
 - **Files**: audio or video, transcribed block by block. You can cancel and keep the text so far.
 - **Speakers** (optional): "Locuteur 1", "Locuteur 2", which you can rename or merge.
 - **Your vocabulary**: names and jargon spelled your way, even when the model splits them.
@@ -51,7 +52,8 @@ Then open the menu bar icon, **Aide & autorisations**, and grant three permissio
 | Accessibility (Accessibilité) | to paste the text |
 | Input Monitoring (Surveillance des entrées) | to notice the dictation key |
 
-They appear under the name **Python**. Finish with **Redémarrer VoixFlash**.
+They appear under the name **Python**. macOS also asks for access to Documents, where exports go.
+Finish with **Redémarrer VoixFlash**.
 
 ## Use
 

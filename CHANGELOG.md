@@ -21,6 +21,15 @@ réglages, l'historique, le vocabulaire et les autorisations de la 1.6 sont repr
 - L'audio d'une réunion et le brouillon d'un import ne sont effacés que si le texte est bien en
   base.
 - Les repères survivent à un plantage.
+- Annuler la transcription d'une réunion garde son audio : il est reproposé au démarrage suivant. Un
+  second clic sur « Arrêter la réunion » n'annule plus rien.
+- Le brouillon d'une transcription de réunion est rangé à côté de l'audio, et versé dans
+  l'historique après un plantage. L'ancien, `reunion_transcription_en_cours.txt` dans Documents, est
+  récupéré s'il en reste un.
+- La séparation des locuteurs tourne dans un processus à part : elle ne fige plus l'application, et
+  s'arrête dès qu'on annule.
+- Si le disque est plein, VoixFlash prévient pendant la réunion que l'audio ne se sauvegarde plus,
+  et propose de copier un long texte qui n'a pas pu être écrit.
 - Un import annulé garde aussi le début du bloc en cours. Sa langue est choisie sur le premier bloc
   où quelqu'un parle.
 - Le plafond de locuteurs est tenu, y compris d'un bloc à l'autre d'un fichier importé.
@@ -35,6 +44,8 @@ réglages, l'historique, le vocabulaire et les autorisations de la 1.6 sont repr
   `config.json` abîmé ne fait plus redémarrer l'application en boucle.
 - Changer de qualité sans internet revient à la précédente au lieu de laisser l'application sans
   moteur. Un seul modèle se charge à la fois.
+- L'application démarre et explique quoi faire quand macOS refuse l'accès à Documents.
+- L'icône reste juste quand on change de qualité pendant une réunion.
 - Un micro branché après le démarrage est pris en compte.
 - L'écoute du clavier est réactivée quand macOS la coupe.
 
@@ -42,11 +53,13 @@ réglages, l'historique, le vocabulaire et les autorisations de la 1.6 sont repr
 
 - Le journal ne reçoit plus le texte des phrases écartées. Le journal audio est vraiment limité à
   sept jours.
-- Le texte supprimé de l'historique est effacé du fichier.
+- Le texte supprimé de l'historique est effacé du fichier, de l'index de recherche et de la copie de
+  l'ancien format (`history.json.bak`).
+- Les phrases écartées que les anciennes versions recopiaient dans `voixflash.log` en sont retirées.
 - Bibliothèques, modèles et outil uv sont installés à des versions fixes ; les empreintes des
   bibliothèques et des modèles de locuteurs sont vérifiées.
-- L'installateur garde l'ancienne version en service si un téléchargement échoue. Il demande
-  macOS 14.
+- L'installateur garde l'ancienne version en service si un téléchargement ou une copie échoue, et la
+  remet en place si la nouvelle ne démarre pas. Il demande macOS 14.
 - Le désinstallateur demande confirmation et signale les réunions pas encore transcrites.
 
 ## 1.6.2 : le temps de transcription est mesuré

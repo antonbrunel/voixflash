@@ -21,8 +21,13 @@ binary could use them too. This is the main weakness of an unsigned Python app.
 ## What is stored
 
 Everything is in `~/Library/Application Support/VoixFlash`, unencrypted: history, vocabulary,
-settings, logs without any dictated text, and the audio of meetings not transcribed yet. Exports go
-to `~/Documents/VoixFlash Transcriptions`. Turn on FileVault if this matters to you.
+settings, logs without any dictated text, and the audio and draft text of meetings not fully
+transcribed yet. Exports, long transcripts and drafts of imported files go to
+`~/Documents/VoixFlash Transcriptions`. Speaker separation puts the audio in an unnamed temporary
+file, which macOS frees when it ends. Turn on FileVault if this matters to you.
+
+Deleting an entry removes it from the history file and its search index, not from your exports or
+backups.
 
 ## What is downloaded
 

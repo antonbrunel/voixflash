@@ -40,7 +40,8 @@ Dans ces listes, VoixFlash s'appelle **Python**. Termine par **Redémarrer VoixF
 
 **Une réunion.** Icône › **Démarrer une réunion**, puis **Arrêter la réunion**. Pendant la réunion,
 ta touche de dictée pose un repère, pour retrouver un moment important. L'audio s'enregistre au fur
-et à mesure : si le Mac s'éteint, VoixFlash te propose de le transcrire au redémarrage.
+et à mesure : si le Mac s'éteint, ou si tu annules la transcription, VoixFlash te propose de le
+transcrire au redémarrage.
 
 **Un fichier.** Icône › **Réunions › Importer un fichier audio…** Tu peux arrêter en route et garder
 ce qui est déjà écrit.
@@ -72,6 +73,8 @@ Tout le reste est expliqué dans l'application : **Aide & autorisations › Mode
 - **La touche ne répond plus** : **Aide & autorisations › La touche de dictée ne répond plus ?**
 - **« Le micro n'a rien capté »** : regarde **Réglages Système › Son**, et si un appel vidéo occupe
   le micro.
+- **« macOS ne laisse pas VoixFlash utiliser le dossier Documents »** : **Réglages Système ›
+  Confidentialité et sécurité › Fichiers et dossiers › Python**, active **Documents**.
 - **Pas d'icône** : sur un MacBook, elle peut se cacher derrière l'encoche. Retire quelques icônes
   voisines.
 - **Demander de l'aide** : **Aide & autorisations › Copier les informations système**, puis colle le
