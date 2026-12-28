@@ -1,4 +1,53 @@
-# Journal des versions — VoixFlash
+# Journal des versions
+
+## 1.7.0 (non publiée)
+
+Le code tient dans un paquet de plusieurs modules au lieu d'un seul fichier, avec des tests. Les
+réglages, l'historique, le vocabulaire et les autorisations de la 1.6 sont repris tels quels.
+
+**Texte dicté**
+
+- Les chiffres répétés ne sont plus supprimés : « 06 22 22 22 10 » devenait « 06 22 10 ».
+- Un mot court voisin d'un mot du vocabulaire n'est plus avalé : « Je vais à VoixFlash » perdait
+  son « à ».
+- « Bonjour. Euh. Je commence. » donne « Bonjour. Je commence. », sans point en double ni majuscule
+  perdue. « hum » n'est retiré qu'en français, car c'est un mot anglais.
+- Le collage marche aussi sur les claviers où V n'est pas à sa place habituelle (Bépo, Dvorak).
+
+**Réunions et fichiers**
+
+- Un crédit de sous-titres inventé au milieu d'une réunion est retiré seul. Il faisait jeter la
+  réunion entière.
+- L'audio d'une réunion et le brouillon d'un import ne sont effacés que si le texte est bien en
+  base.
+- Les repères survivent à un plantage.
+- Un import annulé garde aussi le début du bloc en cours. Sa langue est choisie sur le premier bloc
+  où quelqu'un parle.
+- Le plafond de locuteurs est tenu, y compris d'un bloc à l'autre d'un fichier importé.
+- Un nom laissé vide passe au locuteur suivant au lieu de tout annuler.
+- Les locuteurs s'écrivent « - Locuteur 1 : ». Les anciennes transcriptions restent lisibles et
+  renommables.
+- L'historique garde 1000 dictées et 1000 réunions, comptées séparément.
+
+**Fiabilité**
+
+- Une virgule de trop dans `vocabulaire.json` n'efface plus la liste au prochain ajout. Un
+  `config.json` abîmé ne fait plus redémarrer l'application en boucle.
+- Changer de qualité sans internet revient à la précédente au lieu de laisser l'application sans
+  moteur. Un seul modèle se charge à la fois.
+- Un micro branché après le démarrage est pris en compte.
+- L'écoute du clavier est réactivée quand macOS la coupe.
+
+**Confidentialité et installation**
+
+- Le journal ne reçoit plus le texte des phrases écartées. Le journal audio est vraiment limité à
+  sept jours.
+- Le texte supprimé de l'historique est effacé du fichier.
+- Bibliothèques, modèles et outil uv sont installés à des versions fixes ; les empreintes des
+  bibliothèques et des modèles de locuteurs sont vérifiées.
+- L'installateur garde l'ancienne version en service si un téléchargement échoue. Il demande
+  macOS 14.
+- Le désinstallateur demande confirmation et signale les réunions pas encore transcrites.
 
 ## 1.6.2 : le temps de transcription est mesuré
 
@@ -24,7 +73,7 @@
   fichier est renommé `import_interrompu_*.txt`, et une fenêtre dit où il se trouve.
   Avant, il restait dans le dossier sans que rien ne le signale.
 
-## 1.6.0 — des réunions lisibles, et un micro qui se signale quand il est mort
+## 1.6.0 : des réunions lisibles, et un micro qui se signale quand il est mort
 
 - **« Locuteurs attendus » veut enfin dire quelque chose.** Le nombre choisi était
   transmis tel quel au moteur de séparation, qui ne l'honorait pas : mesuré sur un
@@ -46,7 +95,7 @@
   différence entre une transcription d'une heure consultable et illisible.
 - **Les respirations ne coupent plus la parole.** Le moteur découpait une phrase en
   trois tours dès qu'on reprenait son souffle, et le texte se retrouvait haché par des
-  « — Locuteur 2 : » à répétition alors que personne n'avait rendu la parole.
+  « Locuteur 2 : » à répétition alors que personne n'avait rendu la parole.
 - **Un « oui » lancé pendant que l'autre parle** ne déclenche plus deux changements
   d'en-tête pour trois mots.
 - **Micro muet : on le dit.** Une entrée audio peut délivrer un enregistrement
@@ -123,7 +172,7 @@
 > ajouté une attente. Le rechargement, lui, est bien immédiat (0,11 s cache chaud) :
 > c'est ce qui rend l'attente au changement de qualité indolore.
 
-## 1.5.0 — la dictée sait se faire comprendre
+## 1.5.0 : la dictée sait se faire comprendre
 
 - **Retour sonore.** Un son quand la capture démarre, un autre quand elle s'arrête, un
   troisième quand une dictée est abandonnée. Le son de départ est joué **au premier son
@@ -160,7 +209,7 @@
 > mesuraient 500 à 660 ms), n'aurait fait gagner que 36 ms : elle a été écartée plutôt que
 > d'allumer en permanence l'indicateur micro de macOS.
 
-## 1.4.0 — vocabulaire et collage sûr
+## 1.4.0 : vocabulaire et collage sûr
 
 - **Vocabulaire personnalisé.** Nouveau menu « Texte dicté ». Tu y ajoutes les mots dont
   l'orthographe doit être respectée (noms propres, marques, jargon métier) : les variantes
@@ -196,7 +245,7 @@
   passage tombé entre deux prises de parole est rattaché à la plus proche au lieu d'afficher
   « Locuteur ? ».
 
-## 1.3.0 — fiabilité
+## 1.3.0 : fiabilité
 
 Correction des blocages qui obligeaient à forcer la fermeture, et fin de la perte
 des enregistrements en cours.
@@ -227,13 +276,13 @@ des enregistrements en cours.
 
 ## 1.2.0
 
-- **Séparation des locuteurs (réunions)** — nouvelle option « Réunions › Séparer les locuteurs ».
-  Affiche « — Locuteur 1 : … », « — Locuteur 2 : … » dans les réunions enregistrées en direct.
+- **Séparation des locuteurs (réunions)** : nouvelle option « Réunions › Séparer les locuteurs ».
+  Affiche « Locuteur 1 : … », « Locuteur 2 : … » dans les réunions enregistrées en direct.
   Module optionnel installé d'un clic à la première activation (sherpa-onnx + 2 modèles ONNX,
-  ~50 Mo, téléchargés depuis GitHub — **aucun compte HuggingFace, aucune clé**), 100 % local
+  ~50 Mo, téléchargés depuis GitHub, **aucun compte HuggingFace, aucune clé**), 100 % local
   ensuite. Sous-menu « Locuteurs attendus » (Automatique ou nombre imposé, plus fiable).
   Ne concerne pas l'import de fichier (transcrit par blocs indépendants).
-- **Recherche dans l'historique** — « Historique récent › 🔍 Rechercher… » : recherche
+- **Recherche dans l'historique** : « Historique récent › Rechercher… » : recherche
   plein-texte (SQLite FTS5), accents et casse ignorés, résultats cliquables dans un sous-menu.
   Repli automatique sur une recherche simple si FTS5 est indisponible.
 - Guide intégré et documentation mis à jour.
