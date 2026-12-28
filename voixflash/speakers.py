@@ -1,16 +1,22 @@
 """Séparation des locuteurs : sherpa-onnx et deux modèles ONNX, tout en local.
 
 Module OPTIONNEL : rien n'est installé tant que l'utilisateur ne l'active pas depuis le
-menu « Réunions ». Un échec ici ne doit jamais faire perdre une transcription."""
+menu « Réunions ». Un échec ici ne doit jamais faire perdre une transcription.
+
+Le calcul tourne dans un processus à part (`python -m voixflash.speakers`) : sherpa-onnx
+garde le verrou de Python, et figeait l'interface et l'écoute du clavier. Ce processus rend
+aussi sa mémoire en se terminant, et s'arrête net quand on annule."""
 
 import functools
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -221,11 +227,18 @@ def _run_engine(audio: Audio) -> list[Turn]:
         clustering=so.FastClusteringConfig(
             num_clusters=-1, threshold=clustering_threshold(len(audio) / 16000)),
         min_duration_on=0.3, min_duration_off=0.5))
-    return [(s.start, s.end, s.speaker) for s in engine.process(audio).sort_by_start_time()]
+    parent = os.getppid()
+
+    def still_wanted(*_progress: int) -> int:
+        if os.getppid() != parent:           # l'app s'est arrêtée : personne n'attend plus
+            os._exit(1)
+        return 0
+    result = engine.process(audio, callback=still_wanted)
+    return [(s.start, s.end, s.speaker) for s in result.sort_by_start_time()]
 
 
-def diarize(audio: Audio, cap: int = 0) -> list[Turn]:
-    """Prises de parole (début, fin, locuteur) d'un audio mono 16 kHz. `cap` : plafond."""
+def separate(audio: Audio, cap: int, with_voices: bool) -> tuple[list[Turn], Centroids]:
+    """Prises de parole, et empreinte de chaque voix si demandée. Dans le processus à part."""
     turns = merge_adjacent_turns(drop_micro_speakers(_run_engine(audio)))
     found = len(talk_time(turns))
     if cap and found > cap:
@@ -235,7 +248,60 @@ def diarize(audio: Audio, cap: int = 0) -> list[Turn]:
                 drop_micro_speakers(merge_closest_voices(turns, centroids, cap)))
     log(f"diarisation : {found} voix détectées, {len(talk_time(turns))} après plafond "
         f"({cap or 'aucun'}).")
-    return turns
+    return turns, speaker_centroids(audio, turns) if with_voices and turns else {}
+
+
+# ----------------------------------------------------------------- processus à part --
+def _child_main(fd: int, cap: int, with_voices: int) -> None:
+    # Projeté depuis le disque, pas recopié en mémoire : trois heures font 690 Mo.
+    with os.fdopen(fd, "rb") as f:
+        audio = np.memmap(f, dtype=np.float32, mode="r")
+    turns, voices = separate(audio, cap, bool(with_voices))
+    # Sur la dernière ligne : la bibliothèque native peut écrire elle aussi.
+    print("\n" + json.dumps([turns, {spk: v.tolist() for spk, v in voices.items()}]))
+
+
+def _in_child(audio: Audio, cap: int, with_voices: bool,
+              cancelled: Callable[[], bool]) -> tuple[list[Turn], Centroids]:
+    """Lance separate() dans un processus à part. Lève une exception s'il échoue."""
+    # Fichier sans nom : il disparaît tout seul, même si l'app plante.
+    with tempfile.TemporaryFile() as f:
+        data = memoryview(audio).cast("B")
+        for i in range(0, len(data), 1 << 20):
+            f.write(data[i:i + (1 << 20)])
+        f.flush()
+        child = subprocess.Popen(
+            [sys.executable, "-m", "voixflash.speakers",
+             str(f.fileno()), str(cap), str(int(with_voices))],
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            pass_fds=[f.fileno()], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        while True:
+            try:
+                out, err = child.communicate(timeout=0.3)
+                break
+            except subprocess.TimeoutExpired:
+                if cancelled():
+                    raise RuntimeError("annulée") from None
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+    if child.returncode:
+        raise RuntimeError(f"code {child.returncode}, {err.strip()[-300:]}")
+    turns, voices = json.loads(out.splitlines()[-1])
+    return ([(start, end, spk) for start, end, spk in turns],
+            {int(spk): np.array(v, dtype=np.float32) for spk, v in voices.items()})
+
+
+def _never() -> bool:
+    return False
+
+
+def diarize(audio: Audio, cap: int = 0, cancelled: Callable[[], bool] = _never) -> list[Turn]:
+    """Prises de parole (début, fin, locuteur) d'un audio mono 16 kHz. `cap` : plafond."""
+    return _in_child(audio, cap, False, cancelled)[0]
 
 
 # --------------------------------------------------- identités d'un bloc au suivant --
@@ -278,8 +344,13 @@ class SpeakerRegistry:
         return mapping
 
 
-def diarize_block(audio: Audio, registry: SpeakerRegistry) -> list[Turn]:
+def diarize_block(audio: Audio, registry: SpeakerRegistry,
+                  cancelled: Callable[[], bool] = _never) -> list[Turn]:
     """Prises de parole d'UN bloc, avec des identités cohérentes d'un bloc à l'autre."""
-    turns = diarize(audio, registry.cap)
-    mapping = registry.assign(speaker_centroids(audio, turns), talk_time(turns)) if turns else {}
+    turns, voices = _in_child(audio, registry.cap, True, cancelled)
+    mapping = registry.assign(voices, talk_time(turns))
     return [(start, end, mapping[spk]) for start, end, spk in turns if spk in mapping]
+
+
+if __name__ == "__main__":
+    _child_main(*map(int, sys.argv[1:]))

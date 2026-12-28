@@ -1,5 +1,8 @@
 import hashlib
 import os
+import sys
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -31,7 +34,7 @@ def test_cap_holds_when_a_voice_has_no_embedding(monkeypatch):
     turns = [(0.0, 10.0, 0), (10.0, 20.0, 1), (20.0, 21.2, 2)]
     monkeypatch.setattr(speakers, "_run_engine", lambda audio: turns)
     monkeypatch.setattr(speakers, "speaker_centroids", lambda audio, turns: {0: A, 1: B})
-    capped = speakers.diarize(np.zeros(16000, dtype=np.float32), cap=2)
+    capped, _ = speakers.separate(np.zeros(16000, dtype=np.float32), 2, False)
     assert {t[2] for t in capped} == {0, 1}
 
 
@@ -59,3 +62,58 @@ def test_models_are_pinned():
     for _, url, digest in speakers.MODELS:
         assert "/resolve/main/" not in url
         assert len(digest) == 64
+
+
+FAKE_SHERPA = """
+import ctypes, os
+from types import SimpleNamespace as N
+N_ANY = lambda **k: N(**k)
+OfflineSpeakerSegmentationPyannoteModelConfig = OfflineSpeakerSegmentationModelConfig = N_ANY
+SpeakerEmbeddingExtractorConfig = FastClusteringConfig = OfflineSpeakerDiarizationConfig = N_ANY
+class OfflineSpeakerDiarization:
+    def __init__(self, config): pass
+    def process(self, audio, callback=None):
+        print("bruit de la bibliothèque")
+        ctypes.PyDLL(None).usleep(int(os.environ["FAKE_US"]))     # garde le verrou de Python
+        turns = [N(start=0.0, end=float(audio.sum()), speaker=4)]
+        return N(sort_by_start_time=lambda: turns)
+"""
+
+
+@pytest.fixture
+def sherpa(tmp_path, monkeypatch):
+    """Une bibliothèque qui garde le verrou de Python pendant son calcul, comme la vraie."""
+    (tmp_path / "sherpa_onnx.py").write_text(FAKE_SHERPA)
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("FAKE_US", "900000")
+    speakers._sherpa.cache_clear()
+    yield
+    speakers._sherpa.cache_clear()
+    sys.modules.pop("sherpa_onnx", None)
+
+
+def test_the_app_keeps_running_during_the_separation(sherpa):
+    longest, stop = 0.0, threading.Event()
+
+    def tick():
+        nonlocal longest
+        last = time.monotonic()
+        while not stop.is_set():
+            time.sleep(0.01)
+            longest, last = max(longest, time.monotonic() - last), time.monotonic()
+    ticking = threading.Thread(target=tick)
+    ticking.start()
+    turns = speakers.diarize(np.full(16000, 1 / 4000, dtype=np.float32))
+    stop.set()
+    ticking.join()
+    assert turns == [(0.0, pytest.approx(4.0, abs=0.01), 0)]
+    assert longest < 0.5
+
+
+def test_cancelling_stops_the_separation(sherpa, monkeypatch):
+    monkeypatch.setenv("FAKE_US", "20000000")
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="annulée"):
+        speakers.diarize(np.ones(16000, dtype=np.float32), 0, lambda: True)
+    assert time.monotonic() - started < 5
