@@ -117,5 +117,5 @@ def iter_chunks(path: str, cancelled: Callable[[], bool] = lambda: False,
                 pending = parts[0].size
         parts += samples(None)
         audio = np.concatenate(parts) if parts else np.empty(0, dtype=np.float32)
-        if audio.size:
+        if audio.size >= SR // 10:            # une miette de fin de fichier ferait inventer
             yield audio, emitted / SR

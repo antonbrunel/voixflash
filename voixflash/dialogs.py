@@ -17,8 +17,15 @@ _MEDIA_EXTENSIONS = ["mp3", "m4a", "aac", "wav", "aif", "aiff", "caf", "flac", "
 
 def alert(title: str, message: str, ok: str = "OK", cancel: str | None = None,
           other: str | None = None) -> int:
+    """Renvoie OK, CANCEL ou OTHER."""
     app_to_front()
-    return int(rumps.alert(title=title, message=message, ok=ok, cancel=cancel, other=other))
+    clicked = int(rumps.alert(title=title, message=message, ok=ok, cancel=cancel, other=other))
+    if clicked < 1000:
+        return clicked
+    # Selon la version de macOS, les boutons sont numérotés 1000, 1001… dans l'ordre
+    # d'affichage : un « Annuler » ne doit jamais passer pour un « Confirmer ».
+    shown = [OK] + [OTHER] * bool(other) + [CANCEL] * bool(cancel)
+    return shown[clicked - 1000] if clicked - 1000 < len(shown) else CANCEL
 
 
 def error(message: str) -> None:

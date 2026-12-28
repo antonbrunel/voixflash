@@ -1,6 +1,7 @@
 """L'application entière, avec un faux micro, un faux moteur et aucun vrai clavier."""
 
 import functools
+import os
 import re
 import time
 
@@ -223,6 +224,23 @@ def test_forgotten_recordings_stop_by_themselves(make, monkeypatch):
     finish(app)
     assert app.pasted == ["Oubliée."]
     assert not app.ptt.active
+
+
+def test_long_meeting_is_also_written_to_a_file(make, shown):
+    app = make(FakeModel())
+    app._show_transcript(history.add("meeting", "Un mot. " * 1000))
+    [name] = os.listdir(config.TRANSCRIPTS_DIR)
+    assert name.startswith("reunion_") and name in shown[-1]
+
+
+@pytest.mark.parametrize(("clicked", "meaning"), [
+    (1, dialogs.OK), (0, dialogs.CANCEL), (-1, dialogs.OTHER),
+    (1000, dialogs.OK), (1001, dialogs.OTHER), (1002, dialogs.CANCEL), (1003, dialogs.CANCEL),
+])
+def test_buttons_mean_the_same_on_every_macos(monkeypatch, clicked, meaning):
+    monkeypatch.setattr(dialogs, "app_to_front", lambda: None)
+    monkeypatch.setattr(dialogs.rumps, "alert", lambda **_options: clicked)
+    assert dialogs.alert("t", "m", ok="Oui", cancel="Non", other="Autre") == meaning
 
 
 def test_settings_are_saved(make):

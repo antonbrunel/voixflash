@@ -243,7 +243,8 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
             self.meeting_item, rumps.separator,
             self.history_menu, rumps.separator,
             meetings, self.quality_menu, self.language_menu, dictated, self.hotkey_menu,
-            self._toggle("Retour sonore (début et fin de dictée)", "sounds_enabled"),
+            self._toggle("Retour sonore (début et fin de dictée)", "sounds_enabled",
+                         lambda _on: self.sounds.play("start")),       # aperçu, si activé
             self._toggle("Restaurer le presse-papiers après une dictée", "restore_clipboard"),
             item("Recoller la dernière dictée", callback=self.paste_last), rumps.separator,
             help_menu,
@@ -1050,19 +1051,22 @@ class VoixFlashApp(rumps.App):  # type: ignore[misc]
             dialogs.error("L'historique est vide.")
         elif path := self._export("historique", export_history(
                 entries, self.config["export_markdown"], datetime.datetime.now())):
-            macos.run([macos.OPEN, "-R", path])
+            macos.run([macos.OPEN, path])
 
     def _show_transcript(self, entry: history.Entry) -> None:
         """Fenêtre d'une transcription. Ne touche jamais au presse-papiers d'elle-même."""
         text, title = entry["text"], f"Transcription · {mode_label(entry['mode']).lower()}"
         when = f"{day_label(entry['ts'])} {clock_label(entry['ts'])}"
         if len(text) > LONG_TEXT_CHARS:
-            choice = dialogs.alert(title, f"{when}\n\n{len(text.split())} mots, dans l'historique.",
-                                   ok="Ouvrir dans TextEdit", cancel="Fermer", other="Copier")
+            path = self._export("reunion" if entry["mode"] == "meeting" else "dictee",
+                                export_entry(entry, self.config["export_markdown"]))
+            if path is None:
+                return
+            choice = dialogs.alert(title, f"{when}\n\n{len(text.split())} mots, dans l'historique "
+                                   f"et dans un fichier :\n{path}",
+                                   ok="Ouvrir le texte", cancel="Fermer", other="Copier")
             if choice == dialogs.OK:
-                if path := self._export("transcription",
-                                        export_entry(entry, self.config["export_markdown"])):
-                    macos.run([macos.OPEN, "-e", path])
+                macos.run([macos.OPEN, "-e", path])
             elif choice == dialogs.OTHER:
                 self.clipboard.copy(text)
             return

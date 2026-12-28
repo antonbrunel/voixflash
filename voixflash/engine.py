@@ -130,7 +130,7 @@ class Engine:
             self._busy = True
         threading.Thread(target=self._work, daemon=True).start()
 
-    def wait(self, timeout: float = 90.0) -> Any:
+    def wait(self, timeout: float = 180.0) -> Any:
         """Moteur prêt, ou None si le chargement échoue ou dure trop. Thread de fond."""
         with self._cond:
             self._cond.wait_for(lambda: self._model is not None or not self._busy, timeout)
