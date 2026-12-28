@@ -1,118 +1,95 @@
 # VoixFlash
 
-Dictée vocale gratuite et 100 % hors-ligne pour Mac (Apple Silicon).
-Une touche pour dicter partout, un bouton pour les réunions. Ta voix ne quitte jamais ton Mac.
+[Lire en français](README.fr.md)
 
-> *Free, fully offline French/English dictation for Apple Silicon Macs. Menu bar app,
-> faster-whisper on CPU. No account, no subscription, no cloud.*
+Offline dictation for Apple Silicon Macs. Hold a key, speak, let go: the text appears where your
+cursor is. It also transcribes long meetings and existing audio or video files. Free, and your
+voice never leaves your Mac.
 
-## Ce que ça fait
+VoixFlash lives in the menu bar. It is a small Python app built on
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper).
 
-- **Dictée éclair** : maintiens une touche, parle, relâche. Le texte s'écrit au curseur.
-- **Réunions** : enregistrement long, transcription complète, export.
-- **Import** : transcrit un fichier audio ou vidéo existant, y compris de 2 h et plus.
-- **Locuteurs** : « Locuteur 1 », « Locuteur 2 », que tu peux renommer et fusionner.
-- **Vocabulaire** : tes noms propres et ton jargon écrits correctement.
-- **Historique** local, avec recherche plein texte.
+**Before you install:** the interface is in French only. It transcribes French and English, but
+most of the text cleaning is written for French. The app is not signed or notarized by Apple. If
+you want an English interface or another system, have a look at
+[Handy](https://github.com/cjpais/Handy).
 
-Tout tourne en local sur le processeur. Mode d'emploi complet dans l'app :
-icône VoixFlash › **Aide & autorisations**.
+## What it does
 
-## Installation
+- **Dictation** in any app, by holding a key or hands-free. Your clipboard is put back afterwards.
+- **Meetings** up to 3 hours. The audio is written to disk as you go, so a crash does not lose the
+  recording. Press the dictation key during a meeting to mark a moment.
+- **Files**: audio or video, transcribed block by block. You can cancel and keep the text so far.
+- **Speakers** (optional): "Locuteur 1", "Locuteur 2", which you can rename or merge.
+- **Your vocabulary**: names and jargon spelled your way, even when the model splits them.
+- **French clean-up**: fillers ("euh"), stutters, and the subtitle credits Whisper invents on
+  silence. Phone numbers and repeated digits are left alone.
+- **History** on your Mac, with full-text search and text or Markdown export.
 
-1. Télécharge le projet (bouton vert **Code › Download ZIP**, ou une archive dans
-   [Releases](../../releases)), puis décompresse-le.
-2. Garde `install.command` et `voixflash.py` dans le **même dossier**.
-3. Double-clique **`install.command`**. Quelques minutes la première fois.
-4. L'icône micro apparaît dans la barre des menus.
+## Install
 
-Prérequis : Mac Apple Silicon, macOS récent, internet à l'installation seulement.
-Rien n'est installé dans le système : tout vit dans `~/Library/Application Support/VoixFlash/`.
+You need an Apple Silicon Mac, macOS 14 or later, and an internet connection for the setup.
 
-**App non signée** : au premier lancement, fais un **clic droit** sur `install.command` ›
-**Ouvrir** › **Ouvrir**. Si macOS bloque encore, va dans **Réglages Système ›
-Confidentialité et sécurité** et clique **« Ouvrir quand même »**.
+```sh
+git clone https://github.com/antonbrunel/voixflash.git
+cd voixflash
+./install.command
+```
 
-## Autorisations (une seule fois)
+Or use **Code > Download ZIP**, unzip, and double-click `install.command`. macOS will block it
+because it is not signed: open **System Settings > Privacy & Security** and click **Open Anyway**.
 
-Icône VoixFlash › **Aide & autorisations**, puis les trois boutons :
+The installer sets up its own Python 3.12, installs the libraries at the versions and hashes in
+[`uv.lock`](uv.lock), downloads the speech model and starts the app at login. It never asks for
+your password. Run it again to update: permissions, settings and history are kept.
 
-1. **Microphone** : pour entendre ta voix.
-2. **Accessibilité** : pour coller le texte.
-3. **Surveillance des entrées** : pour la touche de dictée.
+Then open the menu bar icon, **Aide & autorisations**, and grant three permissions:
 
-Puis **Redémarrer VoixFlash**. Dans les listes de macOS, l'entrée à cocher apparaît sous
-le nom **« Python »** : c'est normal tant que l'app n'est pas notarisée.
-
-## Utilisation
-
-**Dictée éclair** : maintiens la touche (par défaut **Option droite**), attends le petit son,
-parle, relâche. **Échap** annule. Si rien ne s'est collé, icône › « Recoller la dernière dictée ».
-
-**Réunion** : icône › « Démarrer une réunion », puis « Arrêter la réunion ». Pendant la
-réunion, la touche de dictée **pose un repère** sur l'instant courant.
-
-**Import** : icône › Réunions › « Importer un fichier audio… ». Langue détectée, progression
-dans le menu, annulable sans perdre ce qui est déjà transcrit. Compte environ 15 min pour
-1 h d'audio en qualité *small*.
-
-**Icône** : micro fin = chargement · micro plein = prêt · pastille = enregistre ·
-onde = transcrit · presse-papiers = écrit le texte.
-
-## Réglages
-
-| Réglage | Détail |
+| Permission | Why |
 |---|---|
-| **Qualité / vitesse** | *tiny* à *medium*, défaut *small*. Le 1er choix d'une qualité télécharge le modèle une fois. |
-| **Langue** | Français, Anglais, ou Automatique. |
-| **Touche de dictée** | Préréglages ou « Choisir ma touche… ». Mode **mains libres** en option (appui bref pour verrouiller). |
-| **Texte dicté › Vocabulaire** | Tes noms propres respectés, même quand le moteur les découpe (*voie flash* devient *VoixFlash*). |
-| **Réunions › Locuteurs attendus** | Un **plafond**, jamais un minimum. « 1 » désactive la séparation. |
-| **Réunions › Séparer aussi les imports** | Ajoute environ 25 % de la durée de l'audio au traitement. |
-| **Restaurer le presse-papiers** | Remet ton ancien contenu après une dictée, images et fichiers compris (activé). |
+| Microphone | to hear you |
+| Accessibility (Accessibilité) | to paste the text |
+| Input Monitoring (Surveillance des entrées) | to notice the dictation key |
 
-## Fichiers
+They appear under the name **Python**. Finish with **Redémarrer VoixFlash**.
 
-- Réglages, historique, journaux : `~/Library/Application Support/VoixFlash/`
-- Transcriptions exportées : `~/Documents/VoixFlash Transcriptions/`
+## Use
 
-**Désinstallation** : double-clique `uninstall.command`. Tes transcriptions déjà exportées
-sont conservées.
+- **Dictate**: hold **right Option**, wait for the sound, speak, let go. Escape cancels. The key can
+  be changed in **Touche de dictée**.
+- **Meeting**: **Démarrer une réunion**, then **Arrêter la réunion**.
+- **File**: **Réunions > Importer un fichier audio…**
+- **Model**: *tiny* to *medium* in **Qualité / vitesse**. Bigger is slower and usually more
+  accurate. The default is *small*.
 
-## En cas de souci
+## Privacy
 
-- **Rien ne s'écrit** : vérifie **Accessibilité** *et* **Surveillance des entrées**, puis redémarre.
-- **La touche ne répond plus alors qu'elle marchait** : Aide › « La touche de dictée ne
-  répond plus ? ». Si Option marche mais pas F5, c'est la **saisie sécurisée** de macOS,
-  déclenchée par un champ mot de passe ouvert quelque part.
-- **Micro muet** : si VoixFlash annonce n'avoir rien capté du tout, c'est l'entrée elle-même.
-  Regarde **Réglages Système › Son** et vérifie qu'aucune visio n'accapare le micro.
-- **Demander de l'aide** : Aide › « Copier les informations système » prépare un bloc à coller.
+The app goes online only to download a speech model or the speaker module, each once, from
+Hugging Face and PyPI. No account and no telemetry.
 
-## Vie privée
+Transcripts are stored unencrypted in `~/Library/Application Support/VoixFlash`. The logs never
+contain what you said. Know what the permissions mean, though: like any dictation
+app with a global key, it can see keystrokes. The code that handles them is in
+[`hotkeys.py`](voixflash/hotkeys.py) and [`ptt.py`](voixflash/ptt.py); nothing is recorded.
 
-Tout est local. Aucun compte, aucune télémétrie. **Ce que tu dictes n'est jamais journalisé** :
-le journal de diagnostic ne contient que des compteurs audio, sur une fenêtre de 7 jours.
+See [SECURITY.md](SECURITY.md) for details and for reporting a problem.
 
-## Technique
+## Limits
 
-Python : `rumps` (barre des menus), `pynput` (clavier), `sounddevice` (audio),
-`faster-whisper` en int8 sur CPU, `sherpa-onnx` pour les locuteurs (optionnel), SQLite.
-L'installateur crée un environnement Python 3.12 isolé avec
-[`uv`](https://github.com/astral-sh/uv).
+- No live preview: the text arrives when you let go.
+- French and English mixed in one sentence come out badly.
+- Speaker separation gets worse when people talk over each other.
+- Whisper can mishear or invent words. Read a transcript again before relying on it.
 
-```
-install.command       Installateur (à double-cliquer)
-uninstall.command     Désinstallateur
-voixflash.py          L'application, commentée
-build-release.command Fabrique l'archive .zip à partager
-LISEZ-MOI.md          Guide rapide (inclus dans le .zip)
-```
+## Uninstall
 
-## Licence
+Double-click `uninstall.command`. It asks first, because it also deletes your history. Files
+exported to Documents are kept.
 
-Code : **MIT** (voir [LICENSE](LICENSE)). Bibliothèques tierces sous leurs propres licences :
-faster-whisper et CTranslate2 (MIT), rumps (BSD), sounddevice et NumPy (BSD/MIT),
-pyobjc (MIT), **pynput (LGPL-3.0)**.
+## Contributing
 
-Fourni tel quel, sans garantie. Non affilié à Apple.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[MIT](LICENSE). The libraries keep their own licenses; pynput is LGPL-3.0.
